@@ -1,7 +1,7 @@
 {
 	"name": "n8n-nodes-tool",
 	"version": "0.1.0",
-	"description": "Detect languages, translate text, and extract article content in n8n",
+	"description": "Detect languages, translate text, extract articles, and serve RSS feeds in n8n",
 	"license": "MIT",
 	"keywords": [
 		"n8n-community-node-package"
@@ -28,7 +28,9 @@
 		"nodes": [
 			"dist/nodes/LanguageDetect/LanguageDetect.node.js",
 			"dist/nodes/GoogleTranslateFree/GoogleTranslateFree.node.js",
-			"dist/nodes/Readability/Readability.node.js"
+			"dist/nodes/Readability/Readability.node.js",
+			"dist/nodes/Rss/RssWebhook/RssWebhook.node.js",
+			"dist/nodes/Rss/RespondToRssWebhook/RespondToRssWebhook.node.js"
 		]
 	},
 	"devDependencies": {

@@ -22,7 +22,7 @@ export class GoogleTranslateFree implements INodeType {
 	description: INodeType['description'] = {
 		displayName: 'Google Translate Free',
 		name: 'googleTranslateFree',
-		icon: { light: 'file:wrench.light.svg', dark: 'file:wrench.dark.svg' },
+		icon: { light: 'file:../icons/wrench.light.svg', dark: 'file:../icons/wrench.dark.svg' },
 		group: ['input', 'output'],
 		version: 1,
 		description: 'Translate text using the unofficial Google Translate endpoint without an API key',

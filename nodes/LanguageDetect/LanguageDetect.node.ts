@@ -9,7 +9,7 @@ export class LanguageDetect implements INodeType {
 	description: INodeType['description'] = {
 		displayName: 'Language Detect',
 		name: 'languageDetect',
-		icon: { light: 'file:wrench.light.svg', dark: 'file:wrench.dark.svg' },
+		icon: { light: 'file:../icons/wrench.light.svg', dark: 'file:../icons/wrench.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: `={{ $parameter.operation === "html" ? "HTML" : $parameter.operation === "markdown" ? "Markdown" : "Plain Text" }}`,

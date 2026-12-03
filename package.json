@@ -1,7 +1,7 @@
 {
 	"name": "n8n-nodes-tool",
 	"version": "0.1.0",
-	"description": "Detect the primary language of plain text, Markdown, or HTML locally in n8n",
+	"description": "Detect languages, translate text, and extract article content in n8n",
 	"license": "MIT",
 	"keywords": [
 		"n8n-community-node-package"
@@ -27,7 +27,8 @@
 		"strict": false,
 		"nodes": [
 			"dist/nodes/LanguageDetect/LanguageDetect.node.js",
-			"dist/nodes/GoogleTranslateFree/GoogleTranslateFree.node.js"
+			"dist/nodes/GoogleTranslateFree/GoogleTranslateFree.node.js",
+			"dist/nodes/Readability/Readability.node.js"
 		]
 	},
 	"devDependencies": {
@@ -46,6 +47,7 @@
 		"node": ">=24"
 	},
 	"dependencies": {
+		"@mozilla/readability": "^0.6.0",
 		"jsdom": "^26.1.0",
 		"markdown-it": "^14.3.3",
 		"tinyld": "^1.3.4"

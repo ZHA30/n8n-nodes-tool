@@ -1,6 +1,6 @@
 {
 	"name": "n8n-nodes-tool",
-	"version": "0.1.1",
+	"version": "0.2.0",
 	"description": "Detect languages, translate text, HTML, and EPUB, extract articles, and serve RSS feeds in n8n",
 	"license": "MIT",
 	"keywords": [

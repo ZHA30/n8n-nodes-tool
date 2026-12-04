@@ -111,7 +111,7 @@ function split(
 				}
 			}
 			if (width <= 1)
-				throw new Error('Translation batch size is too small for this HTML. Increase Batch Size.');
+				throw new Error('Translation input size is too small for this HTML. Increase Input Size.');
 			width = Math.floor(width / 2);
 		}
 	}

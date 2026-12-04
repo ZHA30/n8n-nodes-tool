@@ -1,9 +1,10 @@
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import type { IExecuteFunctions, INodeExecutionData, INodeType } from 'n8n-workflow';
 import { isLanguageCode, translationLanguages } from '../shared/translationLanguages';
+import { createTranslationScheduler } from './concurrency';
 import { translateHtml } from './html';
 import { isChatModel, modelTranslator } from './model';
-import { googleTranslator } from './services';
+import { googleScheduling, googleTranslator } from './services';
 
 const mainInputs = [NodeConnectionTypes.Main];
 const modelInput = {
@@ -92,7 +93,14 @@ export class HtmlTranslate implements INodeType {
 				default: {},
 				options: [
 					{
-						displayName: 'Batch Size',
+						displayName: 'Bilingual',
+						name: 'bilingual',
+						type: 'boolean',
+						default: false,
+						description: 'Whether to keep the original text and add the translation below it',
+					},
+					{
+						displayName: 'Input Size',
 						name: 'batchSize',
 						type: 'number',
 						typeOptions: { minValue: 1, numberPrecision: 0 },
@@ -103,20 +111,15 @@ export class HtmlTranslate implements INodeType {
 							'Optional limit on estimated JSONL input tokens per batch. Leave empty to send the input in one batch.',
 					},
 					{
-						displayName: 'Bilingual',
-						name: 'bilingual',
-						type: 'boolean',
-						default: false,
-						description: 'Whether to keep the original text and add the translation below it',
-					},
-					{
-						displayName: 'Concurrent Batches',
+						displayName: 'Model Concurrency',
 						name: 'concurrentBatches',
 						type: 'number',
+						noDataExpression: true,
 						typeOptions: { minValue: 1, numberPrecision: 0 },
 						default: 1,
 						displayOptions: { show: { '/translationService': ['chatModel'] } },
-						description: 'Maximum number of model batches to process at the same time',
+						description:
+							'Maximum number of Chat Model and Fallback Model requests at the same time across all input items',
 					},
 					{
 						displayName: 'Output Field',
@@ -147,123 +150,150 @@ export class HtmlTranslate implements INodeType {
 	};
 
 	async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
-		const output: INodeExecutionData[] = [];
-		for (const [itemIndex, item] of this.getInputData().entries()) {
-			const pairedItem = { item: itemIndex };
-			try {
-				const html = this.getNodeParameter('html', itemIndex);
-				const target = this.getNodeParameter('translateTo', itemIndex);
-				const service = this.getNodeParameter('translationService', itemIndex, 'google');
-				const options = this.getNodeParameter('options', itemIndex, {}) as {
-					bilingual?: boolean;
-					outputField?: string;
-					sourceLanguage?: string;
-					concurrentBatches?: number;
-					batchSize?: number | null | '';
-					translationInstructions?: string | null;
-				};
-				const source = options.sourceLanguage?.trim() || 'auto';
-				if (typeof html !== 'string' || !html.trim()) {
-					throw new NodeOperationError(this.getNode(), 'Enter HTML to translate.', { itemIndex });
-				}
-				if (!isLanguageCode(target) || target.toLowerCase() === 'auto') {
-					throw new NodeOperationError(
-						this.getNode(),
-						'Select a target language or enter its language code.',
-						{ itemIndex },
-					);
-				}
-				if (source !== 'auto' && !isLanguageCode(source)) {
-					throw new NodeOperationError(this.getNode(), 'Enter a source language code or auto.', {
-						itemIndex,
-					});
-				}
-
-				if (service !== 'google' && service !== 'chatModel') {
-					throw new NodeOperationError(this.getNode(), 'Select a translation service.', {
-						itemIndex,
-					});
-				}
-				const useModel = service === 'chatModel';
-				let translator;
-				if (useModel) {
-					const connectedModels = await this.getInputConnectionData(
-						NodeConnectionTypes.AiLanguageModel,
-						itemIndex,
-					);
-					// n8n returns connections of the same type in reverse input order.
-					const [model, fallback] = Array.isArray(connectedModels)
-						? [...connectedModels].reverse()
-						: [connectedModels];
-					if (!isChatModel(model)) {
+		const items = this.getInputData();
+		if (!items.length) return [[]];
+		const globalOptions = this.getNodeParameter('options', 0, {}) as {
+			concurrentBatches?: number;
+		};
+		const useModel = this.getNodeParameter('translationService', 0, 'google') === 'chatModel';
+		const concurrency = useModel ? (globalOptions.concurrentBatches ?? 1) : 1;
+		const validConcurrency = Number.isSafeInteger(concurrency) && concurrency >= 1;
+		const controller = new AbortController();
+		const cancelSignal = this.getExecutionCancelSignal();
+		const continueOnFail = this.continueOnFail();
+		const scheduler = createTranslationScheduler(
+			validConcurrency ? concurrency : 1,
+			cancelSignal,
+			continueOnFail,
+			{ controller },
+		);
+		const googleScheduler = createTranslationScheduler(
+			googleScheduling.concurrency,
+			cancelSignal,
+			continueOnFail,
+			{ controller, minInterval: googleScheduling.minInterval },
+		);
+		const output = await scheduler.map(
+			items,
+			async (item, itemIndex): Promise<INodeExecutionData> => {
+				const pairedItem = { item: itemIndex };
+				try {
+					if (!validConcurrency) {
 						throw new NodeOperationError(
 							this.getNode(),
-							'Connect a Chat Model to translate HTML.',
+							'Model Concurrency must be a positive whole number.',
 							{ itemIndex },
 						);
 					}
-					const needsFallback = this.getNodeParameter('needsFallback', itemIndex, false);
-					if (needsFallback && !isChatModel(fallback)) {
-						throw new NodeOperationError(this.getNode(), 'Connect a Fallback Model.', {
+					const html = this.getNodeParameter('html', itemIndex);
+					const target = this.getNodeParameter('translateTo', itemIndex);
+					const service = this.getNodeParameter('translationService', itemIndex, 'google');
+					const options = this.getNodeParameter('options', itemIndex, {}) as {
+						bilingual?: boolean;
+						outputField?: string;
+						sourceLanguage?: string;
+						batchSize?: number | null | '';
+						translationInstructions?: string | null;
+					};
+					const source = options.sourceLanguage?.trim() || 'auto';
+					if (typeof html !== 'string' || !html.trim()) {
+						throw new NodeOperationError(this.getNode(), 'Enter HTML to translate.', { itemIndex });
+					}
+					if (!isLanguageCode(target) || target.toLowerCase() === 'auto') {
+						throw new NodeOperationError(
+							this.getNode(),
+							'Select a target language or enter its language code.',
+							{ itemIndex },
+						);
+					}
+					if (source !== 'auto' && !isLanguageCode(source)) {
+						throw new NodeOperationError(this.getNode(), 'Enter a source language code or auto.', {
 							itemIndex,
 						});
 					}
-					const concurrency = options.concurrentBatches ?? 1;
-					if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
-						throw new NodeOperationError(
-							this.getNode(),
-							'Concurrent Batches must be a positive whole number.',
-							{ itemIndex },
-						);
+
+					if (service !== 'google' && service !== 'chatModel') {
+						throw new NodeOperationError(this.getNode(), 'Select a translation service.', {
+							itemIndex,
+						});
 					}
-					const batchSize = options.batchSize === '' ? undefined : (options.batchSize ?? undefined);
-					if (batchSize !== undefined && (!Number.isSafeInteger(batchSize) || batchSize < 1)) {
-						throw new NodeOperationError(
-							this.getNode(),
-							'Batch Size must be a positive whole number.',
-							{ itemIndex },
+					const useModel = service === 'chatModel';
+					let translator;
+					if (useModel) {
+						const connectedModels = await this.getInputConnectionData(
+							NodeConnectionTypes.AiLanguageModel,
+							itemIndex,
 						);
-					}
-					const googleFallback = this.getNodeParameter('fallbackToGoogle', itemIndex, false)
-						? googleTranslator(this, itemIndex, source, target)
-						: undefined;
-					translator = modelTranslator(this, itemIndex, model, {
-						source,
-						target,
-						batchSize,
-						instructions: options.translationInstructions?.trim() ?? '',
-						fallback: needsFallback && isChatModel(fallback) ? fallback : undefined,
-						concurrency,
-						googleFallback,
-					});
-				} else {
-					translator = googleTranslator(this, itemIndex, source, target);
-				}
-				const result = await translateHtml(html, {
-					target,
-					bilingual: options.bilingual ?? false,
-					...translator,
-				});
-				const field = options.outputField?.trim() || 'translatedHtml';
-				output.push({ json: { ...item.json, [field]: result }, binary: item.binary, pairedItem });
-			} catch (error) {
-				const failure =
-					error instanceof NodeApiError || error instanceof NodeOperationError
-						? error
-						: new NodeOperationError(
+						// n8n returns connections of the same type in reverse input order.
+						const [model, fallback] = Array.isArray(connectedModels)
+							? [...connectedModels].reverse()
+							: [connectedModels];
+						if (!isChatModel(model)) {
+							throw new NodeOperationError(
 								this.getNode(),
-								error instanceof Error ? error : String(error),
+								'Connect a Chat Model to translate HTML.',
 								{ itemIndex },
 							);
-				if (!this.continueOnFail() || this.getExecutionCancelSignal()?.aborted) throw failure;
-				output.push({
-					json: { ...item.json, error: failure.message },
-					binary: item.binary,
-					error: failure,
-					pairedItem,
-				});
-			}
-		}
+						}
+						const needsFallback = this.getNodeParameter('needsFallback', itemIndex, false);
+						if (needsFallback && !isChatModel(fallback)) {
+							throw new NodeOperationError(this.getNode(), 'Connect a Fallback Model.', {
+								itemIndex,
+							});
+						}
+						const batchSize =
+							options.batchSize === '' ? undefined : (options.batchSize ?? undefined);
+						if (batchSize !== undefined && (!Number.isSafeInteger(batchSize) || batchSize < 1)) {
+							throw new NodeOperationError(
+								this.getNode(),
+								'Input Size must be a positive whole number.',
+								{ itemIndex },
+							);
+						}
+						const googleFallback = this.getNodeParameter('fallbackToGoogle', itemIndex, false)
+							? googleTranslator(this, itemIndex, source, target, googleScheduler)
+							: undefined;
+						translator = modelTranslator(this, itemIndex, model, {
+							source,
+							target,
+							batchSize,
+							instructions: options.translationInstructions?.trim() ?? '',
+							fallback: needsFallback && isChatModel(fallback) ? fallback : undefined,
+							scheduler,
+							googleFallback,
+						});
+					} else {
+						translator = googleTranslator(this, itemIndex, source, target, googleScheduler);
+					}
+					const result = await translateHtml(html, {
+						target,
+						bilingual: options.bilingual ?? false,
+						...translator,
+					});
+					const field = options.outputField?.trim() || 'translatedHtml';
+					return { json: { ...item.json, [field]: result }, binary: item.binary, pairedItem };
+				} catch (error) {
+					const failure =
+						error instanceof NodeApiError || error instanceof NodeOperationError
+							? error
+							: new NodeOperationError(
+									this.getNode(),
+									error instanceof Error ? error : String(error),
+									{ itemIndex },
+								);
+					if (!this.continueOnFail() || scheduler.signal.aborted) throw failure;
+					return {
+						json: { ...item.json, error: failure.message },
+						binary: item.binary,
+						error: failure,
+						pairedItem,
+					};
+				}
+			},
+			true,
+			scheduler.signal,
+			Infinity,
+		);
 		return [output];
 	}
 }

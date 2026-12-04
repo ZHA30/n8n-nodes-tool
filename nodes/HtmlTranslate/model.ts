@@ -1,5 +1,6 @@
 import { NodeOperationError } from 'n8n-workflow';
 import type { IExecuteFunctions } from 'n8n-workflow';
+import type { TranslationScheduler } from './concurrency';
 import type { googleTranslator } from './services';
 
 interface ChatModel {
@@ -104,7 +105,7 @@ export function modelTranslator(
 		batchSize,
 		instructions,
 		fallback,
-		concurrency,
+		scheduler,
 		googleFallback,
 	}: {
 		source: string;
@@ -112,11 +113,11 @@ export function modelTranslator(
 		batchSize?: number;
 		instructions: string;
 		fallback?: ChatModel;
-		concurrency: number;
+		scheduler: TranslationScheduler;
 		googleFallback?: ReturnType<typeof googleTranslator>;
 	},
 ) {
-	const signal = context.getExecutionCancelSignal();
+	const signal = scheduler.signal;
 	const inputLimit = batchSize === undefined ? Infinity : batchSize * 6;
 	const prompt = (placeholders: boolean) =>
 		[
@@ -143,7 +144,7 @@ export function modelTranslator(
 			if (rowSize > inputLimit) {
 				throw new NodeOperationError(
 					context.getNode(),
-					'Increase Batch Size to fit a JSONL input row.',
+					'Increase Input Size to fit a JSONL input row.',
 					{ itemIndex },
 				);
 			}
@@ -158,14 +159,23 @@ export function modelTranslator(
 		if (batch.length) yield batch;
 	}
 
-	async function invoke(activeModel: ChatModel, entries: Entry[], placeholders: boolean) {
-		signal?.throwIfAborted();
-		const response = await activeModel.invoke(
-			[
-				{ role: 'system', content: prompt(placeholders) },
-				{ role: 'user', content: entries.map(encodeEntry).join('\n') },
-			],
-			{ signal },
+	async function invoke(
+		activeModel: ChatModel,
+		entries: Entry[],
+		placeholders: boolean,
+		batchSignal: AbortSignal,
+	) {
+		batchSignal.throwIfAborted();
+		const response = await scheduler.run(
+			() =>
+				activeModel.invoke(
+					[
+						{ role: 'system', content: prompt(placeholders) },
+						{ role: 'user', content: entries.map(encodeEntry).join('\n') },
+					],
+					{ signal: batchSignal },
+				),
+			batchSignal,
 		);
 		const metadata = response.response_metadata;
 		const finish =
@@ -189,9 +199,8 @@ export function modelTranslator(
 	return {
 		fitsChunk(sourceText: string) {
 			return (
-				(inputLimit === Infinity ||
-					inputSize(encodeEntry({ id: 'p00000000', text: sourceText })) <= inputLimit) &&
-				(!googleFallback || googleFallback.fitsChunk(sourceText))
+				inputLimit === Infinity ||
+				inputSize(encodeEntry({ id: 'p00000000', text: sourceText })) <= inputLimit
 			);
 		},
 		async translate(
@@ -200,43 +209,67 @@ export function modelTranslator(
 			validate?: (source: string, text: string) => void,
 		) {
 			const entries = texts.map((text, i) => ({ id: `p${i + 1}`, text }));
-			async function translateBatch(activeModel: ChatModel, batch: Entry[]) {
-				const translations = await invoke(activeModel, batch, placeholders);
+			async function translateBatch(
+				activeModel: ChatModel,
+				batch: Entry[],
+				batchSignal: AbortSignal,
+			) {
+				const translations = await invoke(activeModel, batch, placeholders, batchSignal);
 				if (fallback || googleFallback)
 					translations.forEach((text, i) => validate?.(batch[i].text, text));
 				return translations;
 			}
 
 			const services = [
-				{ name: 'Chat Model', translate: (batch: Entry[]) => translateBatch(model, batch) },
+				{
+					name: 'Chat Model',
+					translate: (batch: Entry[], batchSignal: AbortSignal) =>
+						translateBatch(model, batch, batchSignal),
+				},
 			];
 			if (fallback) {
 				const fallbackModel = fallback;
 				services.push({
 					name: 'Fallback Model',
-					translate: (batch) => translateBatch(fallbackModel, batch),
-				});
-			}
-			if (googleFallback) {
-				const google = googleFallback;
-				services.push({
-					name: 'Google Translate Free',
-					translate: (batch) => google.translate(batch.map(({ text }) => text)),
+					translate: (batch, batchSignal) => translateBatch(fallbackModel, batch, batchSignal),
 				});
 			}
 
-			async function translateWithFallback(batch: Entry[]): Promise<string[]> {
+			async function translateWithFallback(
+				batch: Entry[],
+				_index: number,
+				batchSignal: AbortSignal,
+			): Promise<string[]> {
 				const failures: string[] = [];
 				let lastMessage = '';
 				for (const service of services) {
-					signal?.throwIfAborted();
+					batchSignal.throwIfAborted();
 					try {
-						return await service.translate(batch);
+						return await service.translate(batch, batchSignal);
 					} catch (error) {
-						signal?.throwIfAborted();
+						batchSignal.throwIfAborted();
 						lastMessage = error instanceof Error ? error.message : String(error);
 						failures.push(`${service.name}: ${lastMessage}`);
 					}
+				}
+				if (googleFallback) {
+					return googleFallback.translateWithSignal(
+						batch.map(({ text }) => text),
+						batchSignal,
+						placeholders,
+						(error) =>
+							new NodeOperationError(
+								context.getNode(),
+								'All configured translation services failed for a batch.',
+								{
+									itemIndex,
+									description: [
+										...failures,
+										`Google Translate Free: ${error instanceof Error ? error.message : String(error)}`,
+									].join('\n'),
+								},
+							),
+					);
 				}
 				throw new NodeOperationError(
 					context.getNode(),
@@ -247,43 +280,29 @@ export function modelTranslator(
 				);
 			}
 
-			const groups = [...batches(entries)];
-			const results: string[][] = [];
-			let nextIndex = 0;
-			let failed = false;
-			async function runBatches() {
-				while (!failed && nextIndex < groups.length) {
-					const index = nextIndex++;
-					try {
-						signal?.throwIfAborted();
-						results[index] = await translateWithFallback(groups[index]);
-					} catch (error) {
-						failed = true;
-						// The caller waits for the remaining workers before closing the HTML document.
-						return { error };
-					}
-				}
-				return undefined;
-			}
-			const workers = await Promise.all(
-				Array.from({ length: Math.min(concurrency, groups.length) }, runBatches),
-			);
-			const failure = workers.find((worker) => worker !== undefined);
-			if (failure) {
-				signal?.throwIfAborted();
+			try {
+				// Queue all pipelines; only actual model requests consume model slots.
+				// A pipeline waiting for Google must not block the next model batch.
+				const results = await scheduler.map(
+					[...batches(entries)],
+					translateWithFallback,
+					true,
+					signal,
+					Infinity,
+				);
+				return results.flat();
+			} catch (error) {
+				signal.throwIfAborted();
 				throw new NodeOperationError(
 					context.getNode(),
-					failure.error instanceof Error ? failure.error : String(failure.error),
+					error instanceof Error ? error : String(error),
 					{
 						itemIndex,
 						description:
-							failure.error instanceof NodeOperationError
-								? (failure.error.description ?? undefined)
-								: undefined,
+							error instanceof NodeOperationError ? (error.description ?? undefined) : undefined,
 					},
 				);
 			}
-			return results.flat();
 		},
 	};
 }

@@ -1,7 +1,7 @@
 {
 	"name": "n8n-nodes-tool",
 	"version": "0.1.1",
-	"description": "Detect languages, translate text, extract articles, and serve RSS feeds in n8n",
+	"description": "Detect languages, translate text, HTML, and EPUB, extract articles, and serve RSS feeds in n8n",
 	"license": "MIT",
 	"keywords": [
 		"n8n-community-node-package"
@@ -29,6 +29,7 @@
 			"dist/nodes/LanguageDetect/LanguageDetect.node.js",
 			"dist/nodes/GoogleTranslateFree/GoogleTranslateFree.node.js",
 			"dist/nodes/HtmlTranslate/HtmlTranslate.node.js",
+			"dist/nodes/EpubTranslate/EpubTranslate.node.js",
 			"dist/nodes/Readability/Readability.node.js",
 			"dist/nodes/Rss/RssWebhook/RssWebhook.node.js",
 			"dist/nodes/Rss/RespondToRssWebhook/RespondToRssWebhook.node.js"
@@ -39,6 +40,8 @@
 		"@types/jsdom": "21.1.7",
 		"@types/markdown-it": "^14.2.0",
 		"@types/node": "^24.0.0",
+		"@types/yauzl": "^3.4.0",
+		"@types/yazl": "^3.3.1",
 		"n8n-workflow": "2.49.6",
 		"prettier": "3.6.2",
 		"typescript": "5.9.3"
@@ -51,9 +54,12 @@
 	},
 	"dependencies": {
 		"@mozilla/readability": "^0.6.0",
+		"entities": "^6.0.1",
 		"jsdom": "^26.1.0",
 		"markdown-it": "^14.3.3",
-		"tinyld": "^1.3.4"
+		"tinyld": "^1.3.4",
+		"yauzl": "^3.4.0",
+		"yazl": "^3.3.1"
 	},
 	"publishConfig": {
 		"registry": "https://registry.npmjs.org/",

@@ -15,7 +15,7 @@ export function ignored(element: Element): boolean {
 }
 
 export function visibleText(node: Node): string {
-	if (node.nodeType === 3) return node.textContent || '';
+	if (node.nodeType === 3 || node.nodeType === 4) return node.textContent || '';
 	if (node.nodeType !== 1 || ignored(node as Element)) return '';
 	return Array.from(node.childNodes, visibleText).join(
 		blocks.has((node as Element).localName) ? '\n' : '',

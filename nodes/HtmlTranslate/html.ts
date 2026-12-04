@@ -1,7 +1,9 @@
 import { JSDOM } from 'jsdom';
 import { blocks, ignored, translationClassName, visibleText } from '../shared/htmlElements';
 
-interface TranslationOptions {
+export interface TranslationOptions {
+	signal?: AbortSignal;
+	exclude?: (element: Element) => boolean;
 	target: string;
 	bilingual: boolean;
 	translate: (
@@ -27,12 +29,13 @@ interface Unit {
 	parent: Element;
 	nodes: Node[];
 	chunks: Chunk[];
+	plain?: DocumentFragment;
 }
 
 function encode(fragment: DocumentFragment): Chunk {
 	const templates = new Map<string, Template>();
 	function visit(node: Node): string {
-		if (node.nodeType === 3)
+		if (node.nodeType === 3 || node.nodeType === 4)
 			return (node.textContent || '')
 				.replace(/&/g, '&amp;')
 				.replace(/</g, '&lt;')
@@ -88,7 +91,15 @@ function split(
 		return encode(range.cloneContents());
 	}
 
-	const chunks: Chunk[] = [];
+	return splitText(text, slice, (chunk) => !chunk.translatable || fitsChunk(chunk.source));
+}
+
+function splitText<T>(
+	text: string,
+	slice: (start: number, end: number) => T,
+	fits: (chunk: T) => boolean,
+): T[] {
+	const chunks: T[] = [];
 	let nextWidth = Math.ceil(text.length / 2);
 	for (let start = 0; start < text.length; ) {
 		let width = Math.min(nextWidth, text.length - start);
@@ -103,7 +114,7 @@ function split(
 			}
 			if (end > start) {
 				const chunk = slice(start, end);
-				if (!chunk.translatable || fitsChunk(chunk.source)) {
+				if (fits(chunk)) {
 					nextWidth = Math.max(2, width * 2);
 					chunks.push(chunk);
 					start = end;
@@ -118,22 +129,40 @@ function split(
 	return chunks;
 }
 
-function collect(doc: Document, fitsChunk: TranslationOptions['fitsChunk']): Unit[] {
+function collect(
+	root: Element,
+	doc: Document,
+	fitsChunk: TranslationOptions['fitsChunk'],
+	exclude?: TranslationOptions['exclude'],
+): Unit[] {
 	const units: Unit[] = [];
 	function walk(parent: Element) {
-		if (ignored(parent)) return;
+		if (ignored(parent) || exclude?.(parent)) return;
 		let inline: Node[] = [];
 		function flush() {
 			if (/\p{L}/u.test(inline.map(visibleText).join(''))) {
 				const fragment = doc.createDocumentFragment();
 				inline.forEach((node) => fragment.append(node.cloneNode(true)));
-				units.push({ parent, nodes: inline, chunks: split(fragment, doc, fitsChunk) });
+				if (doc.contentType === 'application/xhtml+xml') {
+					const whole = encode(fragment);
+					units.push(
+						fitsChunk(whole.source)
+							? { parent, nodes: inline, chunks: [whole] }
+							: { parent, nodes: inline, chunks: [], plain: fragment },
+					);
+				} else {
+					units.push({ parent, nodes: inline, chunks: split(fragment, doc, fitsChunk) });
+				}
 			}
 			inline = [];
 		}
 		for (const node of parent.childNodes) {
 			if (node.nodeType === 1) {
 				const element = node as Element;
+				if (exclude?.(element)) {
+					flush();
+					continue;
+				}
 				if (ignored(element)) {
 					if (
 						blocks.has(element.localName) ||
@@ -145,7 +174,9 @@ function collect(doc: Document, fitsChunk: TranslationOptions['fitsChunk']): Uni
 				}
 				if (
 					blocks.has(element.localName) ||
-					Array.from(element.querySelectorAll('*')).some((child) => blocks.has(child.localName))
+					Array.from(element.querySelectorAll('*')).some(
+						(child) => blocks.has(child.localName) || exclude?.(child),
+					)
 				) {
 					flush();
 					walk(element);
@@ -156,26 +187,34 @@ function collect(doc: Document, fitsChunk: TranslationOptions['fitsChunk']): Uni
 		}
 		flush();
 	}
-	walk(doc.body);
+	walk(root);
 	return units;
 }
 
 function decode(chunk: Chunk, text: string, doc: Document): DocumentFragment {
-	const template = doc.createElement('template');
+	const template = (
+		doc.contentType === 'text/html' ? doc : doc.implementation.createHTMLDocument()
+	).createElement('template');
 	template.innerHTML = text;
 	const fragment = doc.createDocumentFragment();
 	const seen = new Set<string>();
-	function visit(node: Node): Node {
+	function visit(node: Node, parent?: Node): Node {
 		if (node.nodeType === 3) return doc.createTextNode(node.textContent || '');
 		const tag = (node as Element).localName;
 		const original = chunk.templates.get(tag);
 		if (!original || seen.has(tag) || (node as Element).attributes.length > 0)
 			throw new Error('Translation changed HTML placeholders; try another provider');
+		if (
+			doc.contentType === 'application/xhtml+xml' &&
+			(parent ? original.node.parentNode !== parent : original.node.parentNode?.nodeType !== 11)
+		)
+			throw new Error('Translation changed XHTML placeholder nesting');
 		seen.add(tag);
 		if (original.opaque && node.childNodes.length)
 			throw new Error('Translation changed a protected HTML placeholder');
 		const restored = doc.importNode(original.node, original.opaque);
-		if (!original.opaque) for (const child of node.childNodes) restored.appendChild(visit(child));
+		if (!original.opaque)
+			for (const child of node.childNodes) restored.appendChild(visit(child, original.node));
 		return restored;
 	}
 	for (const node of template.content.childNodes) fragment.append(visit(node));
@@ -190,92 +229,148 @@ function decode(chunk: Chunk, text: string, doc: Document): DocumentFragment {
 	return fragment;
 }
 
+export async function translateElements(
+	doc: Document,
+	root: Element,
+	options: TranslationOptions,
+): Promise<boolean> {
+	const units = collect(root, doc, options.fitsChunk, options.exclude);
+	const chunks = units.flatMap((unit) => unit.chunks);
+	const chunksBySource = new Map(
+		chunks.filter(({ translatable }) => translatable).map((chunk) => [chunk.source, chunk]),
+	);
+	async function translateSources(
+		sources: string[],
+		placeholders: boolean,
+	): Promise<Map<string, string>> {
+		const unique = [...new Set(sources)];
+		if (!unique.length) return new Map();
+		const translated = await options.translate(
+			unique,
+			placeholders,
+			placeholders
+				? (source, text) => {
+						decode(chunksBySource.get(source)!, text, doc);
+					}
+				: undefined,
+		);
+		return new Map(unique.map((source, index) => [source, translated[index]]));
+	}
+	const translations = await translateSources(
+		chunks.filter((chunk) => chunk.translatable).map((chunk) => chunk.source),
+		true,
+	);
+	async function restore(chunk: Chunk): Promise<DocumentFragment> {
+		if (!chunk.translatable) return decode(chunk, chunk.source, doc);
+		try {
+			return decode(chunk, translations.get(chunk.source)!, doc);
+		} catch {
+			// Some services remove empty tags or alter nesting; translate text in the original layout.
+			const template = (
+				doc.contentType === 'text/html' ? doc : doc.implementation.createHTMLDocument()
+			).createElement('template');
+			template.innerHTML = chunk.source;
+			const walker = doc.createTreeWalker(template.content, 4);
+			const nodes: Node[] = [];
+			let node: Node | null;
+			while ((node = walker.nextNode()))
+				if (/\p{L}/u.test(node.textContent || '')) nodes.push(node);
+			const repaired = await translateSources(
+				nodes.map((node) => node.textContent!),
+				false,
+			);
+			for (const node of nodes) {
+				const original = node.textContent!;
+				node.textContent =
+					/^\s*/u.exec(original)![0] + repaired.get(original)!.trim() + /\s*$/u.exec(original)![0];
+			}
+			return decode(chunk, template.innerHTML, doc);
+		}
+	}
+	async function translatePlain(fragment: DocumentFragment) {
+		const walker = doc.createTreeWalker(fragment, 12, {
+			acceptNode(node) {
+				for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+					if (ignored(parent)) return 2;
+				}
+				return /\p{L}/u.test(node.textContent ?? '') ? 1 : 2;
+			},
+		});
+		const entries = [];
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			const source = node.textContent!;
+			const parts = options.fitsChunk(source)
+				? [source]
+				: splitText(
+						source,
+						(start, end) => source.slice(start, end),
+						(part) => !/\p{L}/u.test(part) || options.fitsChunk(part),
+					);
+			entries.push({ node, parts });
+		}
+		const translations = await translateSources(
+			entries.flatMap(({ parts }) => parts.filter((part) => /\p{L}/u.test(part))),
+			false,
+		);
+		for (const { node, parts } of entries) {
+			const text = parts
+				.map((part) => {
+					const translation = translations.get(part);
+					return translation === undefined
+						? part
+						: /^\s*/u.exec(part)![0] + translation.trim() + /\s*$/u.exec(part)![0];
+				})
+				.join('');
+			node.parentNode!.replaceChild(doc.createTextNode(text), node);
+		}
+		return fragment;
+	}
+
+	for (const unit of units) {
+		options.signal?.throwIfAborted();
+		const translated = unit.plain ? await translatePlain(unit.plain) : doc.createDocumentFragment();
+		for (const chunk of unit.chunks) translated.append(await restore(chunk));
+		const ids = new Set<string>();
+		for (const element of translated.querySelectorAll('*')) {
+			const elementIds = new Set<string>();
+			for (const name of doc.contentType === 'application/xhtml+xml'
+				? ['id', 'xml:id', 'name']
+				: ['id']) {
+				if (name === 'name' && element.localName !== 'a') continue;
+				const id = element.getAttribute(name);
+				if (id === null) continue;
+				if (ids.has(id)) element.removeAttribute(name);
+				else elementIds.add(id);
+			}
+			for (const id of elementIds) ids.add(id);
+		}
+		if (options.bilingual) {
+			const wrapper = doc.createElement('span');
+			wrapper.className = translationClassName;
+			wrapper.lang = options.target;
+			wrapper.append(translated);
+			for (const element of wrapper.querySelectorAll('[id], [name]')) {
+				element.removeAttribute('id');
+				element.removeAttribute('name');
+			}
+			const next = unit.nodes[unit.nodes.length - 1].nextSibling;
+			unit.parent.insertBefore(doc.createElement('br'), next);
+			unit.parent.insertBefore(wrapper, next);
+		} else {
+			unit.parent.insertBefore(translated, unit.nodes[0]);
+			unit.nodes.forEach((node) => unit.parent.removeChild(node));
+		}
+	}
+	return units.length > 0;
+}
+
 export async function translateHtml(html: string, options: TranslationOptions): Promise<string> {
 	const fullDocument = /<!doctype\b|<html[\s>]|<head[\s>]|<body[\s>]/i.test(html);
 	const dom = new JSDOM(html);
 	try {
 		const doc = dom.window.document;
-		const units = collect(doc, options.fitsChunk);
-		const chunks = units.flatMap((unit) => unit.chunks);
-		const chunksBySource = new Map(
-			chunks.filter(({ translatable }) => translatable).map((chunk) => [chunk.source, chunk]),
-		);
-		async function translateSources(
-			sources: string[],
-			placeholders: boolean,
-		): Promise<Map<string, string>> {
-			const unique = [...new Set(sources)];
-			if (!unique.length) return new Map();
-			const translated = await options.translate(
-				unique,
-				placeholders,
-				placeholders
-					? (source, text) => {
-							decode(chunksBySource.get(source)!, text, doc);
-						}
-					: undefined,
-			);
-			return new Map(unique.map((source, index) => [source, translated[index]]));
-		}
-		const translations = await translateSources(
-			chunks.filter((chunk) => chunk.translatable).map((chunk) => chunk.source),
-			true,
-		);
-		async function restore(chunk: Chunk): Promise<DocumentFragment> {
-			if (!chunk.translatable) return decode(chunk, chunk.source, doc);
-			try {
-				return decode(chunk, translations.get(chunk.source)!, doc);
-			} catch {
-				// Some services remove empty tags or alter nesting; translate text in the original layout.
-				const template = doc.createElement('template');
-				template.innerHTML = chunk.source;
-				const walker = doc.createTreeWalker(template.content, 4);
-				const nodes: Node[] = [];
-				let node: Node | null;
-				while ((node = walker.nextNode()))
-					if (/\p{L}/u.test(node.textContent || '')) nodes.push(node);
-				const repaired = await translateSources(
-					nodes.map((node) => node.textContent!),
-					false,
-				);
-				for (const node of nodes) {
-					const original = node.textContent!;
-					node.textContent =
-						/^\s*/u.exec(original)![0] +
-						repaired.get(original)!.trim() +
-						/\s*$/u.exec(original)![0];
-				}
-				return decode(chunk, template.innerHTML, doc);
-			}
-		}
-		for (const unit of units) {
-			const translated = doc.createDocumentFragment();
-			for (const chunk of unit.chunks) translated.append(await restore(chunk));
-			const ids = new Set<string>();
-			for (const element of translated.querySelectorAll('[id]')) {
-				const id = element.getAttribute('id')!;
-				if (ids.has(id)) element.removeAttribute('id');
-				else ids.add(id);
-			}
-			if (options.bilingual) {
-				const wrapper = doc.createElement('span');
-				wrapper.className = translationClassName;
-				wrapper.lang = options.target;
-				wrapper.append(translated);
-				for (const element of wrapper.querySelectorAll('[id], [name]')) {
-					element.removeAttribute('id');
-					element.removeAttribute('name');
-				}
-				const next = unit.nodes[unit.nodes.length - 1].nextSibling;
-				unit.parent.insertBefore(doc.createElement('br'), next);
-				unit.parent.insertBefore(wrapper, next);
-			} else {
-				unit.parent.insertBefore(translated, unit.nodes[0]);
-				unit.nodes.forEach((node) => unit.parent.removeChild(node));
-			}
-		}
-		if (!options.bilingual && fullDocument && units.length)
-			doc.documentElement.lang = options.target;
+		const translated = await translateElements(doc, doc.body, options);
+		if (!options.bilingual && fullDocument && translated) doc.documentElement.lang = options.target;
 		return fullDocument ? dom.serialize() : doc.body.innerHTML;
 	} finally {
 		dom.window.close();

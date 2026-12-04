@@ -18,7 +18,12 @@ function context(parameters, { request, getModel, continueOnFail = false, items,
 		getInputData: () => items ?? [{ json: { retained: true }, binary: { file: { data: 'file' } } }],
 		getNode: () => workflowNode,
 		getNodeParameter: (name, index, fallback) =>
-			(typeof parameters === 'function' ? parameters(index) : parameters)[name] ?? fallback,
+			name
+				.split('.')
+				.reduce(
+					(value, key) => value?.[key],
+					typeof parameters === 'function' ? parameters(index) : parameters,
+				) ?? fallback,
 		getInputConnectionData: getModel ?? (() => assert.fail('Unexpected model access')),
 		helpers: { httpRequest: request ?? (() => assert.fail('Unexpected Google request')) },
 		getExecutionCancelSignal: () => signal,

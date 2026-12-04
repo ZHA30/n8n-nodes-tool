@@ -35,6 +35,28 @@ function splitText(text: string): string[] {
 	return parts;
 }
 
+const transientNetworkCodes = new Set([
+	'ECONNRESET',
+	'ECONNREFUSED',
+	'ECONNABORTED',
+	'ETIMEDOUT',
+	'EAI_AGAIN',
+	'EPIPE',
+	'ENETDOWN',
+	'ENETUNREACH',
+	'EHOSTUNREACH',
+]);
+
+function networkCode(error: unknown): string | undefined {
+	for (let depth = 0; depth < 4 && error && typeof error === 'object'; depth++) {
+		const failure = error as { code?: unknown; cause?: unknown };
+		if (typeof failure.code === 'string' && transientNetworkCodes.has(failure.code))
+			return failure.code;
+		error = failure.cause;
+	}
+	return undefined;
+}
+
 export function googleTranslator(
 	context: IExecuteFunctions,
 	itemIndex: number,
@@ -44,7 +66,11 @@ export function googleTranslator(
 ) {
 	const signal = scheduler.signal;
 
-	async function translate(texts: string[], requestSignal: AbortSignal): Promise<string[]> {
+	async function translate(
+		texts: string[],
+		requestSignal: AbortSignal,
+		canRestoreMarkup: boolean,
+	): Promise<string[]> {
 		let response: unknown;
 		for (let attempt = 0; ; attempt++) {
 			const wait = attempt ? 1000 * 2 ** (attempt - 1) : 0;
@@ -52,21 +78,29 @@ export function googleTranslator(
 			requestSignal.throwIfAborted();
 			try {
 				response = await scheduler.run(
-					() => context.helpers.httpRequest(googleTranslationRequest(texts, source, target)),
+					() =>
+						context.helpers.httpRequest({
+							...googleTranslationRequest(texts, source, target),
+							abortSignal: requestSignal,
+						}),
 					requestSignal,
 				);
 				break;
 			} catch (error) {
 				requestSignal.throwIfAborted();
 				const status = googleTranslationStatus(error);
-				if (attempt < 2 && (status === 429 || (status !== undefined && status >= 500))) continue;
+				const code = status === undefined ? networkCode(error) : undefined;
+				if (attempt < 2 && (code || status === 429 || (status !== undefined && status >= 500)))
+					continue;
 				throw new NodeApiError(
 					context.getNode(),
 					{
 						message:
 							status === 429
 								? 'Google Translate rate-limited the request.'
-								: 'Google Translate request failed.',
+								: code
+									? `Google Translate network request failed (${code}).`
+									: 'Google Translate request failed.',
 					},
 					{ itemIndex, httpCode: status?.toString() },
 				);
@@ -84,7 +118,9 @@ export function googleTranslator(
 		for (const [index, result] of response.entries()) {
 			const { text } = readGoogleTranslation(result);
 			if (typeof text === 'string' && text.trim()) output.push(text);
-			else if (texts.length > 1) output.push(...(await translate([texts[index]], requestSignal)));
+			else if (texts.length > 1)
+				output.push(...(await translate([texts[index]], requestSignal, canRestoreMarkup)));
+			else if (canRestoreMarkup && /<b\d+>/.test(texts[index])) output.push('');
 			else
 				throw new NodeOperationError(
 					context.getNode(),
@@ -98,6 +134,7 @@ export function googleTranslator(
 	async function translateBatches(
 		texts: string[],
 		requestSignal: AbortSignal,
+		canRestoreMarkup: boolean,
 		wrapFailure?: (error: unknown) => unknown,
 	): Promise<string[]> {
 		const batches: string[][] = [];
@@ -121,7 +158,7 @@ export function googleTranslator(
 				batches,
 				async (batch, _index, batchSignal) => {
 					try {
-						return await translate(batch, batchSignal);
+						return await translate(batch, batchSignal, canRestoreMarkup);
 					} catch (error) {
 						throw wrapFailure ? wrapFailure(error) : error;
 					}
@@ -174,7 +211,7 @@ export function googleTranslator(
 					return template.innerHTML;
 				};
 			});
-			const translations = await translateBatches(inputs, requestSignal, wrapFailure);
+			const translations = await translateBatches(inputs, requestSignal, placeholders, wrapFailure);
 			return outputs.map((output) => output(translations));
 		} finally {
 			dom?.window.close();

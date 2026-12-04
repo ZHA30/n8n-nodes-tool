@@ -21,7 +21,7 @@ export class HtmlTranslate implements INodeType {
 	description: INodeType['description'] = {
 		displayName: 'HTML Translate',
 		name: 'htmlTranslate',
-		icon: { light: 'file:../icons/wrench.light.svg', dark: 'file:../icons/wrench.dark.svg' },
+		icon: { light: 'file:../icons/file-code.light.svg', dark: 'file:../icons/file-code.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		description: 'Translate HTML while preserving links and formatting',

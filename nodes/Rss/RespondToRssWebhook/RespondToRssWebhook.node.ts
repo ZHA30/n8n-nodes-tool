@@ -9,7 +9,7 @@ export class RespondToRssWebhook implements INodeType {
 	description: INodeType['description'] = {
 		displayName: 'Respond to RSS Webhook',
 		name: 'respondToRssWebhook',
-		icon: { light: 'file:../../icons/wrench.light.svg', dark: 'file:../../icons/wrench.dark.svg' },
+		icon: { light: 'file:../../icons/rss.light.svg', dark: 'file:../../icons/rss.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		description: 'Return input items as an RSS 2.0 feed to the requester',

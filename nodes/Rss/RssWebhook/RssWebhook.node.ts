@@ -25,7 +25,7 @@ export class RssWebhook implements INodeType {
 	description: INodeType['description'] = {
 		displayName: 'RSS Webhook',
 		name: 'rssWebhook',
-		icon: { light: 'file:../../icons/wrench.light.svg', dark: 'file:../../icons/wrench.dark.svg' },
+		icon: { light: 'file:../../icons/rss.light.svg', dark: 'file:../../icons/rss.dark.svg' },
 		group: ['trigger'],
 		version: 1,
 		description: 'Start the workflow when an RSS reader requests the feed',

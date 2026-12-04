@@ -9,7 +9,7 @@ export class LanguageDetect implements INodeType {
 	description: INodeType['description'] = {
 		displayName: 'Language Detect',
 		name: 'languageDetect',
-		icon: { light: 'file:../icons/wrench.light.svg', dark: 'file:../icons/wrench.dark.svg' },
+		icon: { light: 'file:../icons/scan-text.light.svg', dark: 'file:../icons/scan-text.dark.svg' },
 		group: ['transform'],
 		version: 1,
 		subtitle: `={{ $parameter.operation === "html" ? "HTML" : $parameter.operation === "markdown" ? "Markdown" : "Plain Text" }}`,
@@ -57,7 +57,8 @@ export class LanguageDetect implements INodeType {
 				typeOptions: { rows: 5 },
 				required: true,
 				default: '',
-				description: 'Plain text, Markdown, or HTML to analyze. Empty or unidentifiable content returns und.',
+				description:
+					'Plain text, Markdown, or HTML to analyze. Empty or unidentifiable content returns und.',
 			},
 			{
 				displayName: 'Options',

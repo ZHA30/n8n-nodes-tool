@@ -1,21 +1,8 @@
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
-import type {
-	IExecuteFunctions,
-	IHttpRequestOptions,
-	INodeExecutionData,
-	INodeType,
-	JsonObject,
-} from 'n8n-workflow';
+import type { IExecuteFunctions, INodeExecutionData, INodeType, JsonObject } from 'n8n-workflow';
 
-const languageCodes =
-	'af am ar az be bg bn bs ca ceb co cs cy da de el en eo es et eu fa fi fil fr fy ga gd gl gu ha haw he hi hmn hr ht hu hy id ig is it ja jv ka kk km kn ko ku ky la lb lo lt lv mg mi mk ml mn mr ms mt my ne nl no ny or pa pl ps pt ro ru rw sd si sk sl sm sn so sq sr st su sv sw ta te tg th tk tr tt uk ur ug uz vi xh yi yo zh-CN zh-TW zu'.split(
-		' ',
-	);
-const googleLanguageAliases = new Map([
-	['zh-Hans', 'zh-CN'],
-	['zh-Hant', 'zh-TW'],
-]);
-const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
+import { googleTranslationRequest, readGoogleTranslation } from '../shared/googleTranslation';
+import { isLanguageCode, translationLanguages } from '../shared/translationLanguages';
 
 export class GoogleTranslateFree implements INodeType {
 	// eslint-disable-next-line @n8n/community-nodes/resource-operation-pattern -- The node exposes one translation action.
@@ -45,9 +32,7 @@ export class GoogleTranslateFree implements INodeType {
 				displayName: 'Translate To',
 				name: 'translateTo',
 				type: 'options',
-				options: languageCodes
-					.map((code) => ({ name: languageNames.of(code) ?? code, value: code }))
-					.sort((left, right) => left.name.localeCompare(right.name, 'en')),
+				options: translationLanguages,
 				default: '',
 				description: 'Choose the target language or enter its language code using an expression',
 				required: true,
@@ -65,7 +50,7 @@ export class GoogleTranslateFree implements INodeType {
 				if (typeof text !== 'string' || !text.trim()) {
 					throw new NodeOperationError(this.getNode(), 'Enter text to translate.', { itemIndex });
 				}
-				if (typeof target !== 'string' || !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(target)) {
+				if (!isLanguageCode(target)) {
 					throw new NodeOperationError(
 						this.getNode(),
 						'Select a target language or enter its language code.',
@@ -73,23 +58,11 @@ export class GoogleTranslateFree implements INodeType {
 					);
 				}
 
-				const request: IHttpRequestOptions = {
-					method: 'POST',
-					url: 'https://translate.googleapis.com/translate_a/t',
-					qs: {
-						client: 'dict-chrome-ex',
-						sl: 'auto',
-						tl: googleLanguageAliases.get(target) ?? target,
-					},
-					headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-					body: `q=${encodeURIComponent(text)}`,
-					json: true,
-					timeout: 25_000,
-					disableFollowRedirect: true,
-				};
 				let response: unknown;
 				try {
-					response = await this.helpers.httpRequest(request);
+					response = await this.helpers.httpRequest(
+						googleTranslationRequest([text], 'auto', target),
+					);
 				} catch (error) {
 					const failure = error as {
 						statusCode?: number;
@@ -111,8 +84,8 @@ export class GoogleTranslateFree implements INodeType {
 
 				const result: unknown =
 					Array.isArray(response) && response.length === 1 ? response[0] : undefined;
-				const translatedText: unknown = Array.isArray(result) ? result[0] : result;
-				const detectedSourceLanguage: unknown = Array.isArray(result) ? result[1] : undefined;
+				const { text: translatedText, source: detectedSourceLanguage } =
+					readGoogleTranslation(result);
 				if (typeof translatedText !== 'string' || !translatedText.trim()) {
 					throw new NodeOperationError(
 						this.getNode(),

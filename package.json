@@ -28,6 +28,7 @@
 		"nodes": [
 			"dist/nodes/LanguageDetect/LanguageDetect.node.js",
 			"dist/nodes/GoogleTranslateFree/GoogleTranslateFree.node.js",
+			"dist/nodes/HtmlTranslate/HtmlTranslate.node.js",
 			"dist/nodes/Readability/Readability.node.js",
 			"dist/nodes/Rss/RssWebhook/RssWebhook.node.js",
 			"dist/nodes/Rss/RespondToRssWebhook/RespondToRssWebhook.node.js"

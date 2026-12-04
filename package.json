@@ -1,6 +1,6 @@
 {
 	"name": "n8n-nodes-tool",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Detect languages, translate text, extract articles, and serve RSS feeds in n8n",
 	"license": "MIT",
 	"keywords": [
@@ -58,5 +58,10 @@
 	"publishConfig": {
 		"registry": "https://registry.npmjs.org/",
 		"access": "public"
-	}
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/ZHA30/n8n-nodes-tool.git"
+	},
+	"homepage": "https://github.com/ZHA30/n8n-nodes-tool"
 }

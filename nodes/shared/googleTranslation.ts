@@ -31,3 +31,14 @@ export function readGoogleTranslation(result: unknown) {
 	const source: unknown = Array.isArray(result) ? result[1] : undefined;
 	return { text, source };
 }
+
+export function googleTranslationStatus(error: unknown): number | undefined {
+	const failure = error as
+		| {
+				statusCode?: number;
+				response?: { status?: number; statusCode?: number };
+		  }
+		| null
+		| undefined;
+	return failure?.statusCode ?? failure?.response?.statusCode ?? failure?.response?.status;
+}

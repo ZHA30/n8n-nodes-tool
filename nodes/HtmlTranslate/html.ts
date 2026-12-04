@@ -1,5 +1,6 @@
 import { JSDOM } from 'jsdom';
-import { blocks, ignored, visibleText } from './elements';
+import { blocks, ignored, translationClassName, visibleText } from '../shared/htmlElements';
+
 interface TranslationOptions {
 	target: string;
 	bilingual: boolean;
@@ -258,7 +259,7 @@ export async function translateHtml(html: string, options: TranslationOptions): 
 			}
 			if (options.bilingual) {
 				const wrapper = doc.createElement('span');
-				wrapper.className = 'html-translation';
+				wrapper.className = translationClassName;
 				wrapper.lang = options.target;
 				wrapper.append(translated);
 				for (const element of wrapper.querySelectorAll('[id], [name]')) {

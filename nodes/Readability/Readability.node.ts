@@ -65,19 +65,20 @@ export class Readability implements INodeType {
 				const { pageUrl = '' } = this.getNodeParameter('options', itemIndex, {}) as {
 					pageUrl?: unknown;
 				};
-				const url = typeof pageUrl === 'string' ? pageUrl.trim() : undefined;
-				if (url === undefined || (url && !URL.canParse(url))) {
+				const pageUrlText = typeof pageUrl === 'string' ? pageUrl.trim() : undefined;
+				const url = pageUrlText ? URL.parse(pageUrlText) : undefined;
+				if (pageUrlText === undefined || url === null) {
 					throw new NodeOperationError(this.getNode(), 'Enter an absolute Page URL.', {
 						itemIndex,
 					});
 				}
-				if (url && !['http:', 'https:'].includes(new URL(url).protocol)) {
+				if (url && !['http:', 'https:'].includes(url.protocol)) {
 					throw new NodeOperationError(this.getNode(), 'Use an HTTP or HTTPS Page URL.', {
 						itemIndex,
 					});
 				}
 
-				const dom = new JSDOM(html, { url: url || undefined });
+				const dom = new JSDOM(html, { url: url?.href });
 				try {
 					const article = new ArticleReader(dom.window.document).parse();
 					if (!article?.textContent?.trim()) {

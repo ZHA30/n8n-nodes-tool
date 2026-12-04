@@ -1,7 +1,11 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { NodeApiError, NodeOperationError } from 'n8n-workflow';
 import type { IExecuteFunctions } from 'n8n-workflow';
-import { googleTranslationRequest, readGoogleTranslation } from '../shared/googleTranslation';
+import {
+	googleTranslationRequest,
+	googleTranslationStatus,
+	readGoogleTranslation,
+} from '../shared/googleTranslation';
 
 export function googleTranslator(
 	context: IExecuteFunctions,
@@ -29,12 +33,7 @@ export function googleTranslator(
 				);
 				break;
 			} catch (error) {
-				const failure = error as {
-					statusCode?: number;
-					response?: { status?: number; statusCode?: number };
-				} | null;
-				const status =
-					failure?.statusCode ?? failure?.response?.statusCode ?? failure?.response?.status;
+				const status = googleTranslationStatus(error);
 				if (attempt < 2 && (status === 429 || (status !== undefined && status >= 500))) continue;
 				throw new NodeApiError(
 					context.getNode(),

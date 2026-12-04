@@ -1,7 +1,11 @@
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
-import type { IExecuteFunctions, INodeExecutionData, INodeType, JsonObject } from 'n8n-workflow';
+import type { IExecuteFunctions, INodeExecutionData, INodeType } from 'n8n-workflow';
 
-import { googleTranslationRequest, readGoogleTranslation } from '../shared/googleTranslation';
+import {
+	googleTranslationRequest,
+	googleTranslationStatus,
+	readGoogleTranslation,
+} from '../shared/googleTranslation';
 import { isLanguageCode, translationLanguages } from '../shared/translationLanguages';
 
 export class GoogleTranslateFree implements INodeType {
@@ -64,12 +68,7 @@ export class GoogleTranslateFree implements INodeType {
 						googleTranslationRequest([text], 'auto', target),
 					);
 				} catch (error) {
-					const failure = error as {
-						statusCode?: number;
-						response?: { status?: number; statusCode?: number };
-					} | null;
-					const status =
-						failure?.statusCode ?? failure?.response?.statusCode ?? failure?.response?.status;
+					const status = googleTranslationStatus(error);
 					throw new NodeApiError(
 						this.getNode(),
 						{
@@ -77,7 +76,7 @@ export class GoogleTranslateFree implements INodeType {
 								status === 429
 									? 'Google Translate rate-limited the request. Try again later.'
 									: 'Google Translate request failed.',
-						} as JsonObject,
+						},
 						{ itemIndex, httpCode: status?.toString() },
 					);
 				}

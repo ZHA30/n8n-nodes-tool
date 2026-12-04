@@ -82,7 +82,7 @@ export class RespondToRssWebhook implements INodeType {
 			body: xml,
 			statusCode: 200,
 			headers: {
-				'content-type': 'application/rss+xml; charset=utf-8',
+				'content-type': 'application/xml; charset=utf-8',
 				'x-content-type-options': 'nosniff',
 			},
 		});
